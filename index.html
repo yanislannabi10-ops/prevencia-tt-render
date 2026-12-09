@@ -1,0 +1,256 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>tt-render engine</title>
+<style>html,body{margin:0;background:#000}canvas{display:block;width:1080px;height:1920px}</style>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+(() => {
+  const W = 1080, H = 1920;
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+
+  const BG = {
+    sky:   ['#bfe3ff', '#5b9bea'],
+    dawn:  ['#ffe1b8', '#ff9a62'],
+    mint:  ['#c6f5dc', '#46bd98'],
+    dusk:  ['#dccdf0', '#7567b8'],
+    night: ['#34457a', '#10182f']
+  };
+  // angles in radians, 0 = arm hanging down, PI/2 = horizontal outward, PI = straight up
+  const POSES = {
+    idle:      { lu: 0.16, lb: 0.10, ru: 0.16, rb: 0.10, jump: 0, lean: 0 },
+    point:     { lu: 0.16, lb: 0.10, ru: 2.55, rb: 0.05, jump: 0, lean: 0.03 },
+    shrug:     { lu: 0.75, lb: 1.05, ru: 0.75, rb: 1.05, jump: 0, lean: 0 },
+    celebrate: { lu: 2.30, lb: 0.35, ru: 2.30, rb: 0.35, jump: 1, lean: 0 },
+    think:     { lu: 0.16, lb: 0.10, ru: 0.55, rb: 2.35, jump: 0, lean: -0.02 }
+  };
+  const INK = '#0b0d12', YELLOW = '#ffe14d';
+
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const easeOutBack = (x) => { x = clamp(x); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+  const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
+  const hex = (h) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mix = (a, b, k) => { const A = hex(a), B = hex(b); return 'rgb(' + A.map((v, i) => Math.round(lerp(v, B[i], k))).join(',') + ')'; };
+  const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+  let story = null, scenes = [], total = 0;
+  const layoutCache = new Map();
+
+  function load(data) {
+    const list = Array.isArray(data.scenes) ? data.scenes.slice(0, 14) : [];
+    let acc = 0;
+    scenes = list.map((s) => {
+      const dur = clamp(Number(s.dur) || 4, 2, 9);
+      const o = {
+        t0: acc, dur,
+        caption: String(s.caption || '').slice(0, 140),
+        emphasis: new Set((Array.isArray(s.emphasis) ? s.emphasis : []).slice(0, 8).map(norm)),
+        pose: POSES[s.pose] ? s.pose : 'idle',
+        bg: BG[s.bg] ? s.bg : 'sky',
+        card: s.card && s.card.label ? { label: String(s.card.label).slice(0, 60), stars: Number(s.card.stars) || 0 } : null
+      };
+      acc += dur;
+      return o;
+    });
+    total = acc;
+    story = data;
+    window.DURATION = total;
+  }
+
+  function wrapWords(words, size) {
+    ctx.font = '800 ' + size + 'px InterXB';
+    const maxW = 900, space = ctx.measureText(' ').width;
+    const lines = [[]]; let lw = 0;
+    for (const w of words) {
+      const ww = ctx.measureText(w.text).width;
+      const add = (lines[lines.length - 1].length ? space : 0) + ww;
+      if (lw + add > maxW && lines[lines.length - 1].length) { lines.push([]); lw = 0; }
+      const L = lines[lines.length - 1];
+      w.w = ww; w.x = lw + (L.length ? space : 0);
+      L.push(w); lw = w.x + ww;
+    }
+    return { lines, widths: lines.map(L => L.length ? L[L.length - 1].x + L[L.length - 1].w : 0) };
+  }
+
+  function layout(i) {
+    if (layoutCache.has(i)) return layoutCache.get(i);
+    const sc = scenes[i];
+    const parts = sc.caption.split(/\s+/).filter(Boolean);
+    let size = 82, res;
+    for (; size >= 56; size -= 8) {
+      const words = parts.map(t => ({ text: t, emph: sc.emphasis.has(norm(t)) }));
+      res = wrapWords(words, size);
+      if (res.lines.length <= 4) break;
+    }
+    res.size = size;
+    layoutCache.set(i, res);
+    return res;
+  }
+
+  function sceneAt(t) {
+    for (let i = 0; i < scenes.length; i++) if (t < scenes[i].t0 + scenes[i].dur) return i;
+    return scenes.length - 1;
+  }
+
+  function poseParams(i, local) {
+    const cur = POSES[scenes[i].pose];
+    const prev = POSES[i > 0 ? scenes[i - 1].pose : 'idle'];
+    const k = easeOutBack(local / 0.5);
+    const out = {};
+    for (const key of Object.keys(cur)) out[key] = lerp(prev[key], cur[key], k);
+    return out;
+  }
+
+  function bgDraw(i, local, t) {
+    const sc = scenes[i], prev = i > 0 ? scenes[i - 1] : sc;
+    const k = easeOut(local / 0.5);
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, mix(BG[prev.bg][0], BG[sc.bg][0], k));
+    g.addColorStop(1, mix(BG[prev.bg][1], BG[sc.bg][1], k));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // slow drifting soft circles (deterministic)
+    for (let n = 0; n < 4; n++) {
+      const x = W * (0.2 + 0.6 * ((n * 0.37) % 1)) + Math.sin(t * 0.25 + n * 2) * 90;
+      const y = H * (0.18 + 0.2 * n) + Math.cos(t * 0.21 + n) * 70;
+      const r = 260 + n * 70;
+      const rg = ctx.createRadialGradient(x, y, 0, x, y, r);
+      rg.addColorStop(0, 'rgba(255,255,255,0.20)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = rg; ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.16)'; ctx.fillRect(0, 1480, W, H - 1480);
+    ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(0, 1480, W, 6);
+  }
+
+  function limb(x0, y0, ang, len, side) {
+    const dx = Math.sin(ang) * side, dy = Math.cos(ang);
+    return [x0 + dx * len, y0 + dy * len];
+  }
+
+  function character(i, local, t) {
+    const p = poseParams(i, local);
+    const bob = Math.sin(t * 2.6) * 5;
+    const jump = p.jump * Math.abs(Math.sin(t * 5.2)) * 70;
+    const cx = W / 2 + Math.sin(t * 0.9) * 6, ground = 1470;
+    const hipY = ground - 150 - jump, shY = hipY - 150 + bob * 0.4, headY = shY - 78 + bob * 0.6;
+    const lean = p.lean * 80;
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath(); ctx.ellipse(cx, ground + 6, 120 - jump * 0.4, 18, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = INK; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    // legs
+    ctx.lineWidth = 30;
+    ctx.beginPath(); ctx.moveTo(cx - 6, hipY); ctx.lineTo(cx - 44, ground - jump); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 6, hipY); ctx.lineTo(cx + 44, ground - jump); ctx.stroke();
+    // torso
+    ctx.lineWidth = 44;
+    ctx.beginPath(); ctx.moveTo(cx, hipY); ctx.lineTo(cx + lean, shY); ctx.stroke();
+    // arms
+    ctx.lineWidth = 24;
+    const arm = (side, u, b) => {
+      const sx = cx + lean + side * 34, sy = shY + 6;
+      const [ex, ey] = limb(sx, sy, u, 118, side);
+      const [hx, hy] = limb(ex, ey, u + b, 112, side);
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.lineTo(hx, hy); ctx.stroke();
+    };
+    arm(-1, p.lu, p.lb); arm(1, p.ru, p.rb);
+    // head
+    ctx.fillStyle = INK;
+    ctx.beginPath(); ctx.arc(cx + lean * 1.2, headY, 66, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.beginPath(); ctx.arc(cx + lean * 1.2 - 22, headY - 24, 16, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function pill(t) {
+    ctx.save();
+    ctx.font = '800 32px InterXB'; ctx.letterSpacing = '4px';
+    const txt = 'SKILL GITHUB DU JOUR', w = ctx.measureText(txt).width + 70;
+    const x = (W - w) / 2, y = 150;
+    ctx.fillStyle = 'rgba(11,13,18,0.88)';
+    ctx.beginPath(); ctx.roundRect(x, y, w, 70, 35); ctx.fill();
+    ctx.fillStyle = YELLOW; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    ctx.fillText(txt, W / 2 + 2, y + 37);
+    ctx.restore();
+  }
+
+  function star(x, y, r) {
+    ctx.beginPath();
+    for (let n = 0; n < 10; n++) {
+      const rad = n % 2 ? r * 0.45 : r, a = -Math.PI / 2 + n * Math.PI / 5;
+      ctx[n ? 'lineTo' : 'moveTo'](x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+
+  function card(sc, local) {
+    if (!sc.card) return;
+    const k = easeOutBack((local - 0.1) / 0.55);
+    if (k <= 0) return;
+    const y = 270 + (1 - k) * -340;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.28)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 14;
+    ctx.fillStyle = 'rgba(255,255,255,0.97)';
+    ctx.beginPath(); ctx.roundRect(90, y, 900, 210, 36); ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left'; ctx.fillStyle = '#0f172a';
+    let size = 58; ctx.font = '800 ' + size + 'px InterXB';
+    while (ctx.measureText(sc.card.label).width > 800 && size > 30) { size -= 2; ctx.font = '800 ' + size + 'px InterXB'; }
+    ctx.fillText(sc.card.label, 130, y + 95);
+    if (sc.card.stars > 0) {
+      ctx.fillStyle = '#f5b301'; star(150, y + 150, 22);
+      ctx.fillStyle = '#475569'; ctx.font = '800 38px InterXB';
+      ctx.fillText(String(Math.round(sc.card.stars)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' étoiles', 186, y + 164);
+    }
+    ctx.restore();
+  }
+
+  function captions(i, local) {
+    const sc = scenes[i], L = layout(i), n = L.lines.reduce((a, l) => a + l.length, 0);
+    if (!n) return;
+    const span = sc.dur * 0.72, lineH = L.size * 1.28;
+    const block = L.lines.length * lineH, top = 800 - block / 2;
+    const last = i === scenes.length - 1;
+    const fade = last ? 1 : clamp((sc.dur - local) / 0.2);
+    ctx.save();
+    ctx.font = '800 ' + L.size + 'px InterXB'; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+    ctx.lineJoin = 'round'; ctx.lineWidth = 16; ctx.strokeStyle = INK;
+    let idx = 0;
+    L.lines.forEach((line, li) => {
+      const x0 = (W - L.widths[li]) / 2, y = top + li * lineH + L.size;
+      line.forEach((w) => {
+        const start = 0.15 + span * (idx / Math.max(n, 1)); idx++;
+        const p = clamp((local - start) / 0.2);
+        if (p <= 0) return;
+        const sc2 = 0.85 + 0.15 * easeOutBack(p), cx = x0 + w.x + w.w / 2, cy = y - L.size * 0.35 + (1 - p) * 20;
+        ctx.save();
+        ctx.globalAlpha = p * fade; ctx.translate(cx, cy); ctx.scale(sc2, sc2); ctx.translate(-cx, -cy);
+        ctx.strokeText(w.text, x0 + w.x, y + (1 - p) * 20);
+        ctx.fillStyle = w.emph ? YELLOW : '#ffffff';
+        ctx.fillText(w.text, x0 + w.x, y + (1 - p) * 20);
+        ctx.restore();
+      });
+    });
+    ctx.restore();
+  }
+
+  window.seek = (t) => {
+    if (!story) return;
+    t = clamp(t, 0, Math.max(total - 0.001, 0));
+    const i = sceneAt(t), local = t - scenes[i].t0;
+    bgDraw(i, local, t);
+    pill(t);
+    card(scenes[i], local);
+    character(i, local, t);
+    captions(i, local);
+  };
+
+  (async () => {
+    const font = new FontFace('InterXB', 'url(Inter-ExtraBold.otf)');
+    await font.load(); document.fonts.add(font);
+    const res = await fetch('story.json');
+    load(await res.json());
+    window.seek(0);
+    window.ready = true;
+  })().catch((e) => { window.error = String(e); });
+})();
+</script>

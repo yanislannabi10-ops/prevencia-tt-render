@@ -1,0 +1,10 @@
+{
+  "name": "tt-render",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Rendu MP4 vertical (1080x1920) a partir d'un storyboard JSON.",
+  "dependencies": {
+    "playwright": "1.49.1"
+  }
+}

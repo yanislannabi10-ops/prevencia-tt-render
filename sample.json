@@ -1,0 +1,10 @@
+{
+  "title": "Exemple de test (donnees fictives)",
+  "scenes": [
+    { "dur": 4.5, "bg": "night", "pose": "think", "caption": "Tu t'es déjà demandé pourquoi ton assistant IA oublie tout ?", "emphasis": ["oublie"] },
+    { "dur": 5.0, "bg": "dawn", "pose": "point", "caption": "Aujourd'hui, un skill GitHub qui règle ça", "emphasis": ["skill", "GitHub"], "card": { "label": "exemple-org/skill-test", "stars": 1234 } },
+    { "dur": 5.5, "bg": "sky", "pose": "shrug", "caption": "Pas de magie : juste un fichier de consignes bien rangé", "emphasis": ["fichier"] },
+    { "dur": 5.0, "bg": "mint", "pose": "celebrate", "caption": "Abonne-toi : un nouveau skill chaque jour", "emphasis": ["Abonne-toi", "chaque", "jour"] },
+    { "dur": 4.5, "bg": "dusk", "pose": "point", "caption": "L'adresse du skill est en description", "emphasis": ["description"] }
+  ]
+}
