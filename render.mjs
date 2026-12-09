@@ -2,7 +2,7 @@
 // Renders a storyboard JSON into a 1080x1920 MP4 with a deterministic canvas engine.
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
-import { readFile, mkdtemp, copyFile, writeFile, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, copyFile, writeFile, rm, access } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -62,11 +62,16 @@ const pageError = await page.evaluate(() => window.error || null);
 if (pageError) throw new Error('page: ' + pageError);
 const duration = await page.evaluate(() => window.DURATION);
 const frames = Math.ceil(duration * FPS);
+// optional voice-over: <story>.mp3 next to the story file (checked by ffmpeg, never executed)
+const voicePath = storyPath.replace(/\.json$/i, '.mp3');
+const hasVoice = await access(voicePath).then(() => true, () => false);
+const audioIn = hasVoice ? ['-i', voicePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo'];
+const audioFx = hasVoice ? ['-af', 'apad', '-t', String(duration)] : ['-shortest'];
 
 const ff = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-i', '-',
-  '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+  ...audioIn,
   '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(FPS),
-  '-c:a', 'aac', '-b:a', '96k', '-shortest', '-movflags', '+faststart', outPath], { stdio: ['pipe', 'inherit', 'inherit'] });
+  '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', ...audioFx, '-movflags', '+faststart', outPath], { stdio: ['pipe', 'inherit', 'inherit'] });
 const done = new Promise((res, rej) => { ff.on('close', (c) => (c === 0 ? res() : rej(new Error('ffmpeg code ' + c)))); });
 
 for (let n = 0; n < frames; n++) {
