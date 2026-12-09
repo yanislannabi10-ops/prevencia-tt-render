@@ -1,0 +1,61 @@
+name: Render video
+
+on:
+  push:
+    branches: [main]
+    paths: ['jobs/*.json']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: render
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y ffmpeg
+
+      - name: Render the jobs added by the last commit
+        run: |
+          mkdir -p videos
+          for f in $(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- 'jobs/*.json'); do
+            id=$(basename "$f" .json)
+            if ! [[ "$id" =~ ^[a-z0-9-]{6,40}$ ]]; then echo "skip $id"; continue; fi
+            if node render.mjs "$f" "videos/$id.mp4" 2> "videos/$id.log"; then
+              rm -f "videos/$id.log"
+            else
+              mv "videos/$id.log" "videos/$id.error.txt"
+            fi
+          done
+
+      - name: Keep only the latest files
+        run: |
+          ls -1t videos/*.mp4 2>/dev/null | tail -n +22 | xargs -r rm -f
+          ls -1t videos/*.error.txt 2>/dev/null | tail -n +11 | xargs -r rm -f
+
+      - name: Commit the videos
+        run: |
+          git config user.name "render-bot"
+          git config user.email "render-bot@users.noreply.github.com"
+          git add videos
+          if git diff --cached --quiet; then echo "nothing to commit"; exit 0; fi
+          git commit -m "render: videos"
+          URL="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push "$URL" HEAD:main || { git pull --rebase "$URL" main && git push "$URL" HEAD:main; }
